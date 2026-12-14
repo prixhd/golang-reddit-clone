@@ -1,0 +1,6 @@
+.env
+.env.*
+!.env.example
+/dist/
+/redditclone
+/redditclone-linux-amd64.tar.gz

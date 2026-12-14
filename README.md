@@ -1,5 +1,63 @@
 # Reddit Clone: первые 5 шагов
 
+## CI/CD и развёртывание
+
+Workflow `.github/workflows/ci-cd.yml` запускается для pull request в `main` и для обновлений `main`. Сначала выполняются `go test -race ./...` и `go vet ./...`, затем собирается Linux amd64 бинарник вместе с `static/` и сохраняется как артефакт. Развёртывание запускается только после успешной сборки при push в `main`.
+
+Для первого push из этого каталога:
+
+```sh
+git status
+git add -A
+git commit -m "Add Reddit clone and CI/CD"
+git push -u origin main
+```
+
+Для последующих изменений создавайте ветку, отправляйте её и открывайте pull request в `main`:
+
+```sh
+git switch -c feature/change-name
+git add -A
+git commit -m "Describe the change"
+git push -u origin feature/change-name
+```
+
+### Подготовить сервер Ubuntu
+
+Сначала проверьте доступ по SSH с компьютера: `ssh -i /path/to/private_key DEPLOY_USER@DEPLOY_HOST`. Убедитесь у провайдера сервера, что отпечаток SSH-хоста соответствует серверу. Серверу не нужен Go: workflow собирает Linux amd64 бинарник в GitHub Actions. Для этого варианта сервер должен быть доступен по SSH и принимать HTTP на порту 8080.
+
+На сервере один раз создайте каталог релизов, файл секрета приложения и systemd service. Выполняйте команды, подключившись тем пользователем, от которого будет работать деплой:
+
+```sh
+DEPLOY_USER=ubuntu
+sudo install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" /opt/redditclone/releases
+sudo install -d -m 0750 /etc/redditclone
+sudo sh -c 'umask 077; printf "JWT_SECRET=%s\n" "$(openssl rand -hex 32)" > /etc/redditclone/redditclone.env'
+sudo install -m 0644 deploy/redditclone@.service /etc/systemd/system/redditclone@.service
+printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl restart redditclone@%s.service\n' "$DEPLOY_USER" "$DEPLOY_USER" | sudo tee /etc/sudoers.d/redditclone-deploy >/dev/null
+sudo visudo -cf /etc/sudoers.d/redditclone-deploy
+sudo systemctl daemon-reload
+```
+
+`DEPLOY_USER` должен совпадать с пользователем SSH и иметь публичный ключ в `~/.ssh/authorized_keys`. Закрытый ключ передаётся только в GitHub Secrets. Папка `/opt/redditclone` принадлежит этому пользователю; unit запускает приложение от его имени. Секрет JWT хранится в `/etc/redditclone/redditclone.env` на сервере и не попадает в Git.
+
+### Настроить GitHub
+
+В Settings → Environments создайте environment `production` и добавьте в его secrets:
+
+| Secret | Значение |
+| --- | --- |
+| `DEPLOY_HOST` | IP-адрес или DNS-имя сервера |
+| `DEPLOY_USER` | SSH-пользователь и владелец `/opt/redditclone` |
+| `DEPLOY_SSH_KEY` | закрытый SSH-ключ, чей открытый ключ добавлен серверу |
+| `DEPLOY_KNOWN_HOSTS` | проверенная запись ключа SSH-хоста сервера |
+
+Пока сервер и secrets не готовы, deploy job пропускается, а тесты и сборка всё равно выполняются. После подготовки сервера создайте в Settings → Secrets and variables → Actions → Variables переменную `DEPLOY_ENABLED` со значением `true`.
+
+В Settings → Branches создайте правило для `main`: требуйте pull request перед слиянием, требуйте успешную проверку `test`, запретите force push и включите запрет обхода правил. В Settings → Environments → `production` разрешите деплой только из `main`. После этого прямые изменения `main` блокируются правилом, а deploy выполняется только после слияния проверенного pull request.
+
+Настройте `DEPLOY_KNOWN_HOSTS` заранее: получите публичный ключ командой `ssh-keyscan -H DEPLOY_HOST`, сверьте отпечаток с данными провайдера сервера и сохраните проверенную строку как secret. Workflow использует `StrictHostKeyChecking=yes` и не принимает неизвестный SSH-хост.
+
 Пишем backend на Go для готового фронтенда [Asperitas](https://github.com/d11z/asperitas).
 За семинар не нужно реализовать весь Reddit. Цель — пройти путь от HTTP-сервера до
 первого поста, созданного через браузер, и получить основу для самостоятельной работы.
